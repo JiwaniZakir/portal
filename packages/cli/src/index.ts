@@ -84,6 +84,7 @@ Usage: openportal [command] [options]
 Commands:
   (default)       Start OpenCode server and Web UI
   run [options]   Start only OpenCode server (no Web UI)
+  tui [options]   Start OpenCode server and attach TUI (listable via openportal list)
   stop            Stop running instances
   list, ls        List running instances
   clean           Clean up stale entries
@@ -101,6 +102,7 @@ Examples:
   openportal .                             Start OpenCode + Web UI in current dir
   openportal run                           Start only OpenCode server
   openportal run -d ./my-project           Start OpenCode in specific directory
+  openportal tui                           Start OpenCode TUI (attach remotely later)
   openportal --port 8080                   Use custom web UI port
   openportal stop                          Stop running instances
   openportal list                          List running instances
@@ -352,6 +354,72 @@ async function cmdRun(options: Record<string, string | boolean | undefined>) {
   }
 }
 
+async function cmdTui(options: Record<string, string | boolean | undefined>) {
+  const hostname = (options.hostname as string) || DEFAULT_HOSTNAME;
+  const directory = resolve(
+    (options.directory as string) || (options.d as string) || process.cwd(),
+  );
+  const name =
+    (options.name as string) || directory.split("/").pop() || "opencode";
+  const opencodePort = options["opencode-port"]
+    ? parseInt(options["opencode-port"] as string, 10)
+    : await getPort({ host: hostname, port: DEFAULT_OPENCODE_PORT });
+
+  console.log(`Starting OpenCode TUI...`);
+  console.log(`  Name: ${name}`);
+  console.log(`  Directory: ${directory}`);
+  console.log(`  OpenCode Port: ${opencodePort}`);
+
+  const config = readConfig();
+
+  const opencodePid = await startOpenCodeServer(directory, opencodePort, hostname);
+
+  const instance: PortalInstance = {
+    id: generateId(),
+    name,
+    directory,
+    port: null,
+    opencodePort,
+    hostname,
+    opencodePid,
+    webPid: null,
+    startedAt: new Date().toISOString(),
+  };
+
+  config.instances.push(instance);
+  writeConfig(config);
+
+  const displayHost = hostname === "0.0.0.0" ? "localhost" : hostname;
+  console.log(`\n✅ OpenCode server started (PID: ${opencodePid})`);
+  console.log(`🔧 OpenCode API at http://${displayHost}:${opencodePort}`);
+
+  // Give the server a moment to be ready before attaching
+  await new Promise((res) => setTimeout(res, 500));
+
+  const attachProc = Bun.spawn(
+    ["opencode", "attach", `${displayHost}:${opencodePort}`],
+    {
+      cwd: directory,
+      stdio: ["inherit", "inherit", "inherit"],
+    },
+  );
+
+  await attachProc.exited;
+
+  // Clean up after TUI exits
+  const updatedConfig = readConfig();
+  updatedConfig.instances = updatedConfig.instances.filter(
+    (i) => i.id !== instance.id,
+  );
+  writeConfig(updatedConfig);
+
+  try {
+    process.kill(opencodePid, "SIGTERM");
+  } catch {
+    // Already stopped
+  }
+}
+
 async function cmdStop(options: Record<string, string | boolean | undefined>) {
   const config = readConfig();
   const directory =
@@ -474,6 +542,9 @@ async function main() {
   switch (command) {
     case "run":
       await cmdRun(flags);
+      break;
+    case "tui":
+      await cmdTui(flags);
       break;
     case "stop":
       await cmdStop(flags);
